@@ -1,0 +1,47 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+
+.App {
+  min-height: 100vh;
+  width: 100%;
+}
+
+.launch-screen {
+  align-items: flex-end;
+  background-position: center;
+  background-size: cover;
+  color: #fff;
+  display: flex;
+  min-height: 100vh;
+  overflow: hidden;
+  padding: clamp(2rem, 8vw, 7rem);
+  position: relative;
+}
+
+.launch-overlay {
+  background: linear-gradient(90deg, rgba(4, 10, 16, 0.84), rgba(4, 10, 16, 0.18)), linear-gradient(0deg, rgba(4, 10, 16, 0.55), transparent 65%);
+  inset: 0;
+  position: absolute;
+}
+
+.launch-content { max-width: 43rem; position: relative; }
+.launch-kicker, .launch-index { font-family: 'DM Mono', monospace; font-size: .7rem; letter-spacing: .16em; text-transform: uppercase; }
+.launch-kicker { color: #baf4df; margin: 0 0 1.5rem; }
+.launch-content h1 { font-family: 'Space Grotesk', sans-serif; font-size: clamp(3.4rem, 8vw, 7.2rem); letter-spacing: -.07em; line-height: .9; margin: 0; max-width: 8ch; }
+.launch-content h1 em { color: #baf4df; font-style: normal; }
+.launch-description { color: rgba(255, 255, 255, .78); font-size: 1rem; line-height: 1.7; margin: 2rem 0; max-width: 25rem; }
+.launch-button { align-items: center; background: rgba(186, 244, 223, .16); border: 1px solid rgba(186, 244, 223, .7); border-radius: 1rem; box-shadow: 0 0 2rem rgba(186, 244, 223, .16), inset 0 1px rgba(255, 255, 255, .45); color: #fff; cursor: pointer; display: inline-flex; font-family: 'Space Grotesk', sans-serif; font-size: .9rem; gap: 2.5rem; padding: 1rem 1.15rem 1rem 1.35rem; transition: background .2s ease, transform .2s ease; }
+.launch-button:hover { background: rgba(186, 244, 223, .3); transform: translateY(-3px); }
+.launch-arrow { color: #baf4df; font-size: 1.2rem; }
+.launch-index { bottom: 2rem; color: rgba(255, 255, 255, .65); position: absolute; right: clamp(2rem, 8vw, 7rem); }
+
+.dashboard-frame {
+  border: 0;
+  display: block;
+  height: 100vh;
+  width: 100%;
+}
+
+@media (max-width: 600px) {
+  .launch-screen { padding: 2rem; }
+  .launch-index { bottom: 1.5rem; right: 2rem; }
+}

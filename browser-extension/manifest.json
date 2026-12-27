@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "VOID Browser Actions",
+  "version": "1.0.0",
+  "description": "Provides user-confirmed browser actions for the local VOID dashboard.",
+  "permissions": [
+    "browsingData",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://localhost:3000/*",
+    "http://127.0.0.1:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost:3000/*",
+        "http://127.0.0.1:3000/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
