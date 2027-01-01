@@ -1,6 +1,6 @@
 import './App.css';
 import backgroundImage from './images/backgroundimage.png';
-import dashboardHtml from './component/blob';
+import { html as dashboardHtml } from './component/blob';
 import { useState } from 'react';
 
 function App() {

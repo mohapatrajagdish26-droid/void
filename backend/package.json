@@ -4,7 +4,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test web-search.test.js ../browser-extension/background.test.js ../browser-extension/content.test.js ../browser-extension/youtube.test.js"
   },
   "engines": {
     "node": ">=18"

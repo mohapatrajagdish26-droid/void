@@ -119,8 +119,8 @@ footer{font-family:inherit;font-size:8px;letter-spacing:2.5px}
         <button class="nav-item" data-panel="settings">⚙ <span>Settings</span></button>
       </nav>
 
-      <button id="voiceStatus" class="voice-ready">
-        <span class="voice-dot"></span> Voice Ready
+      <button id="voiceStatus" class="voice-ready" title="Click to start or stop voice listening">
+        <span class="voice-dot"></span> Mic Off · Click to Listen
       </button>
     </aside>
 
@@ -188,7 +188,7 @@ footer{font-family:inherit;font-size:8px;letter-spacing:2.5px}
 
           <div class="searchbar panel">
             <span class="command-prefix">$ V.O.I.D. &gt;</span>
-            <textarea id="commandInput" placeholder="Transmit a command to VOID..." rows="1" autocomplete="off"></textarea>
+            <textarea id="commandInput" placeholder="Ask VOID or search the web..." rows="1" autocomplete="off"></textarea>
             <button id="sendBtn" class="send" title="Transmit command">➤</button>
             <span class="terminal-cursor" aria-hidden="true"></span>
             <span class="voice-rail" aria-hidden="true"></span>
@@ -222,13 +222,13 @@ footer{font-family:inherit;font-size:8px;letter-spacing:2.5px}
           <section class="panel voidx">
             <h2>VOIDX</h2>
             <div class="voidx-sub">THIS BROWSER · LAST 60 MINUTES</div>
-            <p>Preview and confirm removal of this browser profile’s recent history, downloads, cache, cookies, site sessions, and tabs opened in the last hour. Requires the optional VOID browser extension.</p>
+            <p>Preview and confirm removal of this browser profile’s recent history, download list, cache, cookies, and site data from the last hour; close tracked tabs; remove bookmarks added in that hour; and delete completed downloads from that hour. VOID never scans the whole C: drive.</p>
             <div class="voidx-targets">
-              <span>History &amp; Downloads</span>
-              <span>Cache &amp; Site Data</span>
-              <span>Cookies &amp; Sessions</span>
+              <span>Browser Data · Last Hour</span>
               <span>Tracked Recent Tabs</span>
-              <span>License Files Excluded</span>
+              <span>Recent Bookmarks</span>
+              <span>Actual Recent Downloads</span>
+              <span>Whole Drive Excluded</span>
             </div>
             <button id="voidxBtn" class="danger">⚠  ACTIVATE VOIDX</button>
             <div class="voidx-progress" id="voidxProgress"><div class="bar" id="voidxBar"></div></div>
@@ -350,8 +350,41 @@ setInterval(refreshSystemMetrics,5000);
 const wave=$("#wave");
 for(let i=0;i<28;i++){const s=document.createElement("span"); wave.appendChild(s);}
 let speaking=false, speechTimer, silenceTimer;
+let voiceNetworkUnavailable=false;
+const browserSpeechRecognition=window.SpeechRecognition || window.webkitSpeechRecognition;
+const isWindowsSpeechPlatform=/Win/i.test(navigator.userAgentData?.platform || navigator.platform);
+let useWindowsLocalVoice=!browserSpeechRecognition && isWindowsSpeechPlatform;
 const speechSettings = { sensitivity: 180, sharpSnap: true, language: "en-IN" };
-const wakeWord = "void";
+let voiceArmedUntil=0;
+
+function extractVoiceCommand(transcript){
+  const wakePattern=/^\\s*hello[\\s,]+void\\b[,:;.!?]?\\s*(.*)$/i;
+  const wakeMatch=transcript.match(wakePattern);
+  if(wakeMatch){
+    const command=wakeMatch[1].trim();
+    voiceArmedUntil=command ? 0 : Date.now()+10000;
+    return {heardWakeWord:true,command};
+  }
+  if(Date.now()<voiceArmedUntil){
+    voiceArmedUntil=0;
+    return {heardWakeWord:false,command:transcript.trim()};
+  }
+  return {heardWakeWord:false,command:""};
+}
+
+function extractBufferedVoiceCommand(transcript){
+  const normalized=transcript.toLowerCase().replace(/[^a-z0-9\\s]/g," ").trim();
+  if(Date.now()<localWakePrefixUntil){
+    localWakePrefixUntil=0;
+    return extractVoiceCommand("hello "+transcript);
+  }
+  if(normalized==="hello"){
+    localWakePrefixUntil=Date.now()+2500;
+    return {heardWakeWord:false,command:"",waitingForVoid:true};
+  }
+  localWakePrefixUntil=0;
+  return {...extractVoiceCommand(transcript),waitingForVoid:false};
+}
 
 function syncSettingsUI(){
   const value = Number($("#sensitivityRange").value);
@@ -392,8 +425,8 @@ function setSpeaking(on){
   const languageLabel = speechSettings.language === "hi-IN" ? "Hindi" : "English";
   const activityLabel = "speechSynthesis" in window && speechSynthesis.speaking ? "Speaking" : "Listening";
   const voiceStatus=document.body.dataset.voiceLoop === "active"
-    ? (speaking ? activityLabel+" · "+languageLabel : "Voice Ready · "+languageLabel)
-    : (speaking ? "Speaking · Mic off" : "Voice Ready · Mic off");
+    ? (voiceNetworkUnavailable ? "Voice service reconnecting" : useWindowsLocalVoice ? (speaking ? "Local listening · " : "Local mic · ")+languageLabel : speaking ? activityLabel+" · "+languageLabel : "Voice Ready · "+languageLabel)
+    : (speaking ? "Speaking · Mic off" : "Mic off · Click to listen");
   $("#voiceStatus").innerHTML='<span class="voice-dot"></span> '+voiceStatus;
 
   if(!speaking){
@@ -458,7 +491,8 @@ function requestBrowserExtension(type,payload={},timeoutMs=2500){
       resolve(event.data.result);
     }
     window.addEventListener("message",onMessage);
-    window.parent.postMessage({source:"VOID_DASHBOARD",type,requestId,...payload},window.location.origin);
+    const targetOrigin=window.location.origin==="null" ? "*" : window.location.origin;
+    window.parent.postMessage({source:"VOID_DASHBOARD",type,requestId,...payload},targetOrigin);
   });
 }
 
@@ -523,14 +557,35 @@ let recognition=null;
 let recognitionActive=false;
 let recognitionStarting=false;
 let recognitionRestartTimer=null;
+let recognitionNetworkFailures=0;
+let recognitionRetryDelay=180;
+let recognitionNetworkNoticeShown=false;
+let localVoicePollingTimer=null;
+let localVoicePolling=false;
+let localVoiceEventCursor=0;
+let localVoiceGeneration=0;
 let voiceSubmitTimer=null;
 let voiceRequestActive=false;
+let activeVoiceAbortController=null;
 let committedTranscript="";
 let assistantSpeaking=false;
 let currentAssistantResponse="";
 let ignoreRecognitionUntil=0;
+let localWakePrefixUntil=0;
+let lastYoutubeSearchQuery="";
 let speechRequestId=0;
 const voicePreferenceKey="void.voiceEnabled";
+const localVoiceSessionId=window.crypto && typeof window.crypto.randomUUID==="function"
+  ? window.crypto.randomUUID()
+  : Date.now()+"-"+Math.random().toString(36).slice(2);
+
+function setVoiceLoopState(active){
+  document.body.dataset.voiceLoop=active ? "active" : "inactive";
+  if(!active){
+    localWakePrefixUntil=0;
+    voiceArmedUntil=0;
+  }
+}
 
 function saveVoicePreference(enabled){
   try{
@@ -560,7 +615,144 @@ function isAssistantSpeechEcho(text){
   return matchingWords/spokenWords.length >= .85;
 }
 
-if("SpeechRecognition" in window || "webkitSpeechRecognition" in window){
+function handleVoiceInterruption(text){
+  const command=text.toLowerCase().replace(/[^a-z0-9\\s']/g," ").trim().replace(/\\s+/g," ");
+  if(!/^(?:please\\s+)?(?:wait(?:\\s+a\\s+second)?|stop(?:\\s+it|\\s+now|\\s+speaking|\\s+talking)?|pause|hold on|hold up|be quiet|cancel|that's enough)$/i.test(command)){
+    return false;
+  }
+
+  speechRequestId++;
+  if("speechSynthesis" in window) speechSynthesis.cancel();
+  if(activeVoiceAbortController) activeVoiceAbortController.abort();
+  assistantSpeaking=false;
+  currentAssistantResponse="";
+  ignoreRecognitionUntil=0;
+  stopSpeaking();
+  clearTimeout(voiceSubmitTimer);
+  committedTranscript="";
+  $("#commandInput").value="";
+  fitCommandText();
+  $("#response").textContent="VOID://CORE\\n"+(command.includes("wait") ? "Paused. Say continue or give me another command." : "Stopped. I’m listening.");
+  $("#voiceStatus").innerHTML='<span class="voice-dot"></span> '+(document.body.dataset.voiceLoop === "active" ? "Stopped · Listening" : "Stopped");
+  return true;
+}
+
+function handleLocalVoiceTranscript(transcript){
+  const recognizedText=transcript.trim();
+  if(!recognizedText) return;
+  if(handleVoiceInterruption(recognizedText)) return;
+  if(voiceRequestActive) return;
+  if(assistantSpeaking){
+    if(isAssistantSpeechEcho(recognizedText)) return;
+    speechRequestId++;
+    speechSynthesis.cancel();
+    assistantSpeaking=false;
+    currentAssistantResponse="";
+    ignoreRecognitionUntil=0;
+    stopSpeaking();
+  }else if(Date.now() < ignoreRecognitionUntil){
+    return;
+  }
+  const {heardWakeWord,command,waitingForVoid}=extractBufferedVoiceCommand(recognizedText);
+  const executableCommand=command || (heardWakeWord || waitingForVoid ? "" : recognizedText);
+  if(!executableCommand){
+    if(!heardWakeWord && !waitingForVoid){
+      $("#commandInput").value=recognizedText;
+      fitCommandText();
+    }
+    $("#voiceStatus").innerHTML='<span class="voice-dot"></span> '+(waitingForVoid ? "Heard Hello · Say VOID" : heardWakeWord ? "Heard Hello VOID · Say your command" : 'Heard speech · Start with "Hello VOID"');
+    return;
+  }
+  $("#commandInput").value=executableCommand;
+  fitCommandText();
+  markSpeechActive();
+  sendCommand(true,executableCommand);
+}
+
+async function pollWindowsLocalVoice(){
+  if(localVoicePolling || document.body.dataset.voiceLoop !== "active") return;
+  localVoicePolling=true;
+  const generation=localVoiceGeneration;
+  try{
+    const response=await fetch(BACKEND_URL+"/api/voice/local/events?sessionId="+encodeURIComponent(localVoiceSessionId)+"&after="+localVoiceEventCursor);
+    const payload=await response.json();
+    if(generation!==localVoiceGeneration) return;
+    if(!response.ok) throw new Error(payload.error || "Local microphone status is unavailable.");
+    for(const event of payload.events){
+      localVoiceEventCursor=event.id;
+      if(event.type==="ready"){
+        $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Local mic · '+event.language;
+      }else if(event.type==="transcript" && typeof event.text==="string"){
+        handleLocalVoiceTranscript(event.text);
+      }else if(event.type==="error"){
+        setVoiceLoopState(false);
+        saveVoicePreference(false);
+        clearInterval(localVoicePollingTimer);
+        localVoicePollingTimer=null;
+        $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Local mic unavailable';
+        stopWindowsVoiceAfterFailure();
+        showToast(event.message || "Local speech recognition stopped unexpectedly.");
+        return;
+      }
+    }
+    if(!payload.listening && document.body.dataset.voiceLoop==="active"){
+      throw new Error("Local speech recognition stopped unexpectedly.");
+    }
+  }catch(error){
+    setVoiceLoopState(false);
+    saveVoicePreference(false);
+    clearInterval(localVoicePollingTimer);
+    localVoicePollingTimer=null;
+    $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Local mic unavailable';
+    stopWindowsVoiceAfterFailure();
+    showToast("Local voice connection failed: "+error.message);
+  }finally{
+    localVoicePolling=false;
+  }
+}
+
+async function startWindowsLocalVoice(){
+  localVoiceGeneration++;
+  const response=await fetch(BACKEND_URL+"/api/voice/local/start",{
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({language:speechSettings.language,sessionId:localVoiceSessionId})
+  });
+  const payload=await response.json();
+  if(!response.ok) throw new Error(payload.error || "Could not start local voice recognition.");
+  localVoiceEventCursor=payload.cursor;
+  clearInterval(localVoicePollingTimer);
+  localVoicePollingTimer=window.setInterval(pollWindowsLocalVoice,500);
+  await pollWindowsLocalVoice();
+}
+
+async function stopWindowsLocalVoice(){
+  localVoiceGeneration++;
+  clearInterval(localVoicePollingTimer);
+  localVoicePollingTimer=null;
+  const response=await fetch(BACKEND_URL+"/api/voice/local/stop",{
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({sessionId:localVoiceSessionId})
+  });
+  const payload=await response.json();
+  if(!response.ok) throw new Error(payload.error || "Could not stop local voice recognition.");
+}
+
+function stopWindowsVoiceAfterFailure(){
+  if(!useWindowsLocalVoice) return;
+  stopWindowsLocalVoice().catch(error=>showToast("Could not stop the local microphone: "+error.message));
+}
+
+function showLocalVoiceError(error){
+  setVoiceLoopState(false);
+  saveVoicePreference(false);
+  $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Local mic unavailable';
+  stopWindowsVoiceAfterFailure();
+  showToast(error.message);
+}
+
+if(!useWindowsLocalVoice && ("SpeechRecognition" in window || "webkitSpeechRecognition" in window)){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   recognition=new SR();
   recognition.lang=speechSettings.language;
@@ -588,11 +780,16 @@ if("SpeechRecognition" in window || "webkitSpeechRecognition" in window){
   };
 
   recognition.onresult=e=>{
+    voiceNetworkUnavailable=false;
+    recognitionNetworkFailures=0;
+    recognitionRetryDelay=180;
+    recognitionNetworkNoticeShown=false;
     const newResults=[];
     for(let i=e.resultIndex;i<e.results.length;i++){
       newResults.push(e.results[i][0].transcript);
     }
     const recognizedDuringSpeech=newResults.join(" ").trim();
+    if(handleVoiceInterruption(recognizedDuringSpeech)) return;
     if(assistantSpeaking){
       if(!recognizedDuringSpeech || isAssistantSpeechEcho(recognizedDuringSpeech)) return;
       speechRequestId++;
@@ -624,51 +821,74 @@ if("SpeechRecognition" in window || "webkitSpeechRecognition" in window){
 
     if(text.length > 0){
       markSpeechActive();
-      if(receivedFinal && document.body.dataset.voiceLoop === "active" && !voiceRequestActive){
+      if(document.body.dataset.voiceLoop === "active" && !voiceRequestActive){
         voiceSubmitTimer=window.setTimeout(()=>{
           const spokenCommand=$("#commandInput").value.trim();
-          const wakeMatch=spokenCommand.match(new RegExp("\\\\b"+wakeWord+"\\\\b[,:;.!?]?\\\\s*(.*)$","i"));
-          const command=wakeMatch ? wakeMatch[1].trim() : spokenCommand;
-          if(command && !voiceRequestActive && !assistantSpeaking){
-            sendCommand(true, command);
-          } else if(wakeMatch && !command) {
+          if(handleVoiceInterruption(spokenCommand)) return;
+          const {heardWakeWord,command,waitingForVoid}=extractBufferedVoiceCommand(spokenCommand);
+          const executableCommand=command || (heardWakeWord || waitingForVoid ? "" : spokenCommand);
+          if(executableCommand && !voiceRequestActive && !assistantSpeaking){
+            sendCommand(true, executableCommand);
+          } else if(waitingForVoid) {
             committedTranscript="";
             $("#commandInput").value="";
             fitCommandText();
-            $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Heard VOID · Say your command';
+            $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Heard Hello · Say VOID';
+          } else if(heardWakeWord && !command) {
+            committedTranscript="";
+            $("#commandInput").value="";
+            fitCommandText();
+            $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Heard Hello VOID · Say your command';
+          } else if(!command){
+            committedTranscript="";
+            $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Heard speech · Start with "Hello VOID"';
           }
-        },650);
+        },receivedFinal ? 550 : 1100);
       }
     } else if(e.results && e.results.length && e.results[e.results.length - 1].isFinal){
       setSpeaking(false);
     }
   };
 
-  function scheduleRecognitionRestart(){
-    if(document.body.dataset.voiceLoop !== "active" || recognitionRestartTimer) return;
+  function scheduleRecognitionRestart(delay=180){
+    if(useWindowsLocalVoice || document.body.dataset.voiceLoop !== "active" || recognitionRestartTimer) return;
     recognitionRestartTimer=window.setTimeout(()=>{
       recognitionRestartTimer=null;
       startRecognition();
-    },180);
+    },delay);
   }
 
   function startRecognition(){
-    if(!recognition || document.body.dataset.voiceLoop !== "active" || recognitionActive || recognitionStarting) return;
+    if(useWindowsLocalVoice || !recognition || document.body.dataset.voiceLoop !== "active" || recognitionActive || recognitionStarting) return;
     recognitionStarting=true;
     recognition.lang=speechSettings.language;
     try{
       recognition.start();
     }catch(error){
       recognitionStarting=false;
-      scheduleRecognitionRestart();
+      scheduleRecognitionRestart(recognitionRetryDelay);
     }
   }
+
+  window.addEventListener("online",()=>{
+    if(document.body.dataset.voiceLoop !== "active") return;
+    voiceNetworkUnavailable=false;
+    recognitionNetworkFailures=0;
+    recognitionRetryDelay=180;
+    clearTimeout(recognitionRestartTimer);
+    recognitionRestartTimer=null;
+    startRecognition();
+  });
+
+  window.addEventListener("offline",()=>{
+    if(document.body.dataset.voiceLoop === "active") voiceNetworkUnavailable=true;
+  });
 
   recognition.onend=()=>{
     recognitionActive=false;
     recognitionStarting=false;
     setSpeaking(false);
-    scheduleRecognitionRestart();
+    scheduleRecognitionRestart(recognitionRetryDelay);
   };
 
   recognition.onerror=(event)=>{
@@ -676,40 +896,95 @@ if("SpeechRecognition" in window || "webkitSpeechRecognition" in window){
     recognitionStarting=false;
     setSpeaking(false);
     if(event.error === "not-allowed" || event.error === "service-not-allowed"){
-      document.body.dataset.voiceLoop="inactive";
+      setVoiceLoopState(false);
+      voiceNetworkUnavailable=false;
+      recognitionNetworkFailures=0;
+      recognitionRetryDelay=180;
+      recognitionNetworkNoticeShown=false;
       saveVoicePreference(false);
       $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Mic permission needed';
       showToast("Allow microphone access in the browser address bar, then press the mic button again.");
     }else if(event.error === "audio-capture"){
-      document.body.dataset.voiceLoop="inactive";
+      setVoiceLoopState(false);
       saveVoicePreference(false);
       showToast("No microphone was found. Check your microphone settings.");
     }else if(event.error === "no-speech"){
+      recognitionNetworkFailures=0;
+      recognitionRetryDelay=180;
       scheduleRecognitionRestart();
+    }else if(event.error === "network"){
+      if(isWindowsSpeechPlatform){
+        useWindowsLocalVoice=true;
+        voiceNetworkUnavailable=false;
+        clearTimeout(recognitionRestartTimer);
+        recognitionRestartTimer=null;
+        try{ recognition.abort(); }catch(error){}
+        startWindowsLocalVoice().catch(showLocalVoiceError);
+        showToast("Browser speech service is unavailable. Switched to local Windows speech.");
+        return;
+      }
+      voiceNetworkUnavailable=true;
+      recognitionRetryDelay=Math.min(3000 * (2 ** recognitionNetworkFailures),30000);
+      recognitionNetworkFailures++;
+      if(!recognitionNetworkNoticeShown){
+        showToast(navigator.onLine
+          ? "Voice recognition can't reach the browser's speech service. Check your connection or try Chrome/Edge."
+          : "No internet connection. Voice recognition will retry when you're back online.");
+        recognitionNetworkNoticeShown=true;
+      }
     }else if(event.error !== "aborted"){
       showToast("Voice input error: "+event.error);
     }
   };
 
-  // Keep recognition armed so spoken commands work without touching the orb.
-  window.setTimeout(()=>{
-    if(getVoicePreference() === "off"){
-      document.body.dataset.voiceLoop="inactive";
-      $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Voice Ready · Mic off';
-      return;
-    }
-    document.body.dataset.voiceLoop="active";
-    startRecognition();
-  }, 700);
-}else{
+}else if(!useWindowsLocalVoice){
   $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Voice unavailable';
 }
 
-function speakAssistantResponse(responseText){
+window.setTimeout(()=>{
+  if(getVoicePreference() === "off"){
+    setVoiceLoopState(false);
+    $("#voiceStatus").innerHTML='<span class="voice-dot"></span> Mic off · Click to listen';
+    return;
+  }
+  if(!useWindowsLocalVoice && !recognition) return;
+  setVoiceLoopState(true);
+  if(useWindowsLocalVoice){
+    startWindowsLocalVoice().catch(showLocalVoiceError);
+  }else{
+    startRecognition();
+  }
+},700);
+
+function speakAssistantResponse(responseText,sources=[]){
   if(!responseText) return;
-  $("#response").textContent="VOID://CORE\\n"+responseText;
-  $("#commandInput").value=responseText;
-  fitCommandText();
+  const response=$("#response");
+  response.textContent="VOID://CORE\\n"+responseText;
+  if(sources.length){
+    const sourceList=document.createElement("div");
+    sourceList.setAttribute("aria-label","Web search sources");
+    sourceList.style.display="flex";
+    sourceList.style.flexDirection="column";
+    sourceList.style.gap="4px";
+    sourceList.style.marginTop="8px";
+    sources.forEach((source,index)=>{
+      try{
+        const url=new URL(source.url);
+        if(url.protocol!=="https:" || url.username || url.password) return;
+        const link=document.createElement("a");
+        link.href=url.href;
+        link.target="_blank";
+        link.rel="noopener noreferrer";
+        link.textContent="["+String(index+1)+"] "+source.title;
+        link.style.color="#6ae2ff";
+        link.style.textDecoration="underline";
+        sourceList.appendChild(link);
+      }catch(error){
+        return;
+      }
+    });
+    if(sourceList.childElementCount) response.appendChild(sourceList);
+  }
   if("speechSynthesis" in window){
     const requestId=++speechRequestId;
     speechSynthesis.cancel();
@@ -746,36 +1021,77 @@ function speakAssistantResponse(responseText){
 }
 
 function toggleVoice(forceStop=false){
-  if(!recognition){showToast("Try Chrome or Edge for voice input.");return false;}
+  if(!useWindowsLocalVoice && !recognition){showToast("Try Chrome or Edge for voice input.");return false;}
   if(forceStop || document.body.dataset.voiceLoop === "active"){
-    document.body.dataset.voiceLoop="inactive";
+    setVoiceLoopState(false);
     saveVoicePreference(false);
     clearTimeout(recognitionRestartTimer);
     recognitionRestartTimer=null;
     clearTimeout(voiceSubmitTimer);
     committedTranscript="";
+    voiceArmedUntil=0;
     recognitionActive=false;
     recognitionStarting=false;
-    try{ recognition.abort(); }catch(error){
-      try{ recognition.stop(); }catch(stopError){}
+    if(useWindowsLocalVoice){
+      stopWindowsLocalVoice().catch(error=>showToast(error.message));
+    }else{
+      try{ recognition.abort(); }catch(error){
+        try{ recognition.stop(); }catch(stopError){}
+      }
     }
     setSpeaking(false);
     return true;
   }
-  document.body.dataset.voiceLoop="active";
+  setVoiceLoopState(true);
+  voiceNetworkUnavailable=false;
+  recognitionNetworkFailures=0;
+  recognitionRetryDelay=180;
+  recognitionNetworkNoticeShown=false;
   saveVoicePreference(true);
   committedTranscript="";
+  voiceArmedUntil=0;
   $("#commandInput").value="";
   fitCommandText();
-  startRecognition();
+  if(useWindowsLocalVoice){
+    startWindowsLocalVoice().catch(showLocalVoiceError);
+  }else{
+    startRecognition();
+  }
   return true;
 }
 
 $("#voidCore").addEventListener("click",()=>toggleVoice());
+$("#voiceStatus").addEventListener("click",()=>toggleVoice());
+window.addEventListener("pagehide",()=>{
+  if(useWindowsLocalVoice && document.body.dataset.voiceLoop==="active"){
+    if(!navigator.sendBeacon(
+      BACKEND_URL+"/api/voice/local/stop",
+      JSON.stringify({sessionId:localVoiceSessionId})
+    )){
+      console.error("VOID could not queue the local microphone stop request.");
+    }
+  }
+});
 
 async function runLocalCommand(command){
   const normalized=command.trim().replace(/[.!?,;:]+$/,"");
-  const commandSteps=normalized.split(/\\s+(?:and\\s+)?then\\s+/i).map(step=>step.trim().replace(/[.!?,;:]+$/,"")).filter(Boolean);
+  const playWhileOpening=normalized.match(/^(?:(?:please|can you|could you)\\s+)?(?:open|go to)\\s+youtube\\s+and\\s+(?:play|put on)\\s+(.+)$/i);
+  if(playWhileOpening){
+    const query=playWhileOpening[1].trim();
+    if(!query) return "Tell me the song or video to play.";
+    await runBackendAction("play-youtube",{query});
+    lastYoutubeSearchQuery=query;
+    return "Opening the first YouTube match for '"+query+"'. If YouTube blocks autoplay, press Play once.";
+  }
+  const searchWhileOpening=normalized.match(/^(?:(?:please|can you|could you)\\s+)?(?:open|go to)\\s+youtube\\s+and\\s+(?:search(?:\\s+for)?|find)\\s+(.+)$/i);
+  if(searchWhileOpening){
+    const query=searchWhileOpening[1].trim();
+    if(!query) return "Tell me what to search for on YouTube.";
+    await runBackendAction("search-youtube",{query});
+    lastYoutubeSearchQuery=query;
+    return "Searching YouTube for '"+query+"'. Say “play the fourth one” or another result number.";
+  }
+  const commandSteps=normalized.split(/\\s+(?:(?:and\\s+)?then|and)\\s+/i).map(step=>step.trim().replace(/[.!?,;:]+$/,"")).filter(Boolean);
   if(commandSteps.length>1){
     const responses=[];
     for(const step of commandSteps){
@@ -827,12 +1143,42 @@ async function runLocalCommand(command){
     return "Note saved on this device.";
   }
 
-  const playMatch=normalized.match(/^(?:(?:please|can you|could you)\\s+)?(?:(?:(?:open|go to)\\s+youtube)(?:\\s+and)?\\s+)?(?:play|put on|search(?:\\s+for)?|find)\\s+(.+)$/i);
-  if(playMatch){
-    const query=playMatch[1].replace(/\\s+on\\s+youtube(?:\\s+music)?$/i,"").trim();
-    if(!query) return "Tell me the song or artist to search for.";
+  const youtubeSelection=normalized.match(/^(?:(?:please|can you|could you)\\s+)?(?:play\\s+)?(?:the\\s+)?(first|1st|one|1|second|2nd|two|2|third|3rd|three|3|fourth|4th|four|4|fifth|5th|five|5|sixth|6th|six|6|seventh|7th|seven|7|eighth|8th|eight|8|ninth|9th|nine|9|tenth|10th|ten|10)(?:\\s+(?:one|result|video))?$/i);
+  if(youtubeSelection){
+    const positions={first:1,"1st":1,one:1,"1":1,second:2,"2nd":2,two:2,"2":2,third:3,"3rd":3,three:3,"3":3,fourth:4,"4th":4,four:4,"4":4,fifth:5,"5th":5,five:5,"5":5,sixth:6,"6th":6,six:6,"6":6,seventh:7,"7th":7,seven:7,"7":7,eighth:8,"8th":8,eight:8,"8":8,ninth:9,"9th":9,nine:9,"9":9,tenth:10,"10th":10,ten:10,"10":10};
+    const index=positions[youtubeSelection[1].toLowerCase()];
+    try{
+      await requestBrowserExtension("YOUTUBE_SELECT_RESULT",{index});
+    }catch(error){
+      if(!lastYoutubeSearchQuery) throw error;
+      await runBackendAction("select-youtube-result",{query:lastYoutubeSearchQuery,index});
+    }
+    return "Playing YouTube result "+index+". If autoplay is blocked, press Play once.";
+  }
+
+  const youtubeSearchMatch=normalized.match(/^(?:(?:please|can you|could you)\\s+)?(?:search(?:\\s+for)?|find)\\s+(.+)\\s+on\\s+youtube$/i) ||
+    normalized.match(/^(?:(?:please|can you|could you)\\s+)?search\\s+youtube\\s+for\\s+(.+)$/i);
+  if(youtubeSearchMatch){
+    const query=youtubeSearchMatch[1].trim();
+    if(!query) return "Tell me what to search for on YouTube.";
     await runBackendAction("search-youtube",{query});
-    return "Showing YouTube results for '"+query+"'. Select the matching video to start playback.";
+    lastYoutubeSearchQuery=query;
+    return "Searching YouTube for '"+query+"'. Say “play the fourth one” or another result number.";
+  }
+
+  const playMatch=normalized.match(/^(?:(?:please|can you|could you)\\s+)?(?:play|put on)\\s+(.+)$/i);
+  if(playMatch){
+    const query=playMatch[1].replace(/\\s+(?:on|from)\\s+youtube(?:\\s+music)?$/i,"").trim();
+    if(!query) return "Tell me the song or artist to search for.";
+    await runBackendAction("play-youtube",{query});
+    lastYoutubeSearchQuery=query;
+    return "Opening the first YouTube match for '"+query+"'. If YouTube blocks autoplay, press Play once.";
+  }
+
+  const pageSearchMatch=normalized.match(/^(?:search|find)(?:\\s+for)?\\s+(.+?)\\s+(?:on this page|on this website|on the current page)$/i);
+  if(pageSearchMatch){
+    await requestBrowserExtension("VOID_PAGE_SEARCH",{query:pageSearchMatch[1].trim()});
+    return "Searching this page for '"+pageSearchMatch[1].trim()+"'.";
   }
 
   const openMatch=normalized.match(/^(?:(?:please|can you|could you)\\s+)?(?:open|launch|start|visit|go to)\\s+(.+)$/i);
@@ -848,7 +1194,7 @@ async function runLocalCommand(command){
   }
   if(/^(?:youtube|youtube music)$/i.test(target)){
     await runBackendAction("open-youtube");
-    return "Opening YouTube in Chrome.";
+    return "Opening YouTube.";
   }
   if(/^(?:(?:the )?browser|(?:google )?chrome(?: browser)?)$/i.test(target)){
     await runBackendAction("open-chrome");
@@ -872,38 +1218,64 @@ async function runLocalCommand(command){
   return "Opening "+target+".";
 }
 
+async function requestAssistantResponse(message,searchResults,signal){
+  const response=await fetch(BACKEND_URL+"/api/chat",{
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({
+      message,
+      history:conversationHistory,
+      context:buildLocalContext(message),
+      searchResults
+    }),
+    signal
+  });
+  const payload=await response.json();
+  if(!response.ok) throw new Error(payload.error || "The VOID gateway rejected the request.");
+  return payload.response || "No response returned.";
+}
+
 async function sendCommand(fromVoice=false, commandOverride=""){
   const value=(commandOverride || $("#commandInput").value).trim();
   if(!value){showToast("Type a command first.");return;}
   if(voiceRequestActive) return;
+  $("#commandInput").value="";
+  fitCommandText();
+  const requestController=new AbortController();
+  activeVoiceAbortController=requestController;
   voiceRequestActive=true;
   $("#response").textContent="VOID://PROCESSING request…";
   try{
     const localResponse=await runLocalCommand(value);
+    if(requestController.signal.aborted) return;
     if(localResponse){
       rememberTurn(value,localResponse);
       speakAssistantResponse(localResponse);
       return;
     }
-    const result=await fetch(BACKEND_URL+"/api/chat",{
+    $("#response").textContent="VOID://SEARCHING the web…";
+    const searchResponse=await fetch(BACKEND_URL+"/api/search",{
       method:"POST",
       headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({
-        message:value,
-        history:conversationHistory,
-        context:buildLocalContext(value)
-      })
+      body:JSON.stringify({query:value}),
+      signal:requestController.signal
     });
-    const payload=await result.json();
-    if(!result.ok) throw new Error(payload.error || "The VOID gateway rejected the request.");
-    const responseText=payload.response || "No response returned.";
+    const searchPayload=await searchResponse.json();
+    if(!searchResponse.ok) throw new Error(searchPayload.error || "Live web search failed.");
+    const sources=Array.isArray(searchPayload.results) ? searchPayload.results : [];
+    const responseText=sources.length
+      ? await requestAssistantResponse(value,sources,requestController.signal)
+      : "I couldn’t find reliable web results for '"+value+"', so I can’t verify an answer.";
+    if(requestController.signal.aborted) return;
     rememberTurn(value,responseText);
-    speakAssistantResponse(responseText);
+    speakAssistantResponse(responseText,sources);
   }catch(error){
+    if(error.name==="AbortError") return;
     $("#response").textContent="VOID://ERROR\\n"+error.message;
     showToast(error.message.includes("fetch") ? "Start the VOID Groq gateway on port 8787." : error.message);
     stopSpeaking();
   }finally{
+    if(activeVoiceAbortController===requestController) activeVoiceAbortController=null;
     voiceRequestActive=false;
     if(fromVoice){
       committedTranscript="";
@@ -939,6 +1311,8 @@ $("#voiceLanguage").addEventListener("change",()=>{
       recognitionRestartTimer=null;
       try{ recognition.stop(); }catch(err){}
     }
+  }else if(useWindowsLocalVoice && document.body.dataset.voiceLoop === "active"){
+    stopWindowsLocalVoice().then(startWindowsLocalVoice).catch(showLocalVoiceError);
   }
 });
 
@@ -993,10 +1367,22 @@ $("#voidxBtn").onclick=async()=>{
   status.textContent="Checking installed browser integration…";
   try{
     const preview=await requestBrowserExtension("PREVIEW_CLEANUP");
-    const tabCount=Number(preview.tabsToClose) || 0;
-    const message="Clear this browser’s history, download list, cache, cookies and site data from the last 60 minutes? Downloaded files will remain; cookies may sign you out."+
-      (tabCount ? "\\n\\nClose "+tabCount+" tracked tab(s) opened during that period?" : "")+
-      "\\n\\nTabs with unknown opening times, app caches and license files will not be touched.";
+  const tabs=Array.isArray(preview.tabsToClose) ? preview.tabsToClose : [];
+  const bookmarks=Array.isArray(preview.bookmarksToDelete) ? preview.bookmarksToDelete : [];
+  const files=Array.isArray(preview.downloadedFilesToDelete) ? preview.downloadedFilesToDelete : [];
+  const itemLines=[
+    ...tabs.map(tab=>"TAB: "+tab.title+" — "+tab.url),
+    ...bookmarks.map(bookmark=>"BOOKMARK: "+bookmark.title+" — "+bookmark.url),
+    ...files.map(file=>"FILE: "+file.filename)
+  ];
+  const itemSummary=itemLines.length ? "\\n\\nExact tabs, bookmarks, and files:\\n"+itemLines.join("\\n") : "\\n\\nNo recent tabs, bookmarks, or downloaded files matched.";
+  const message="Clear this browser profile’s history, download list, cache, cookies, and site data from the last 60 minutes? Cookies may sign you out."+
+    "\\n\\nClose "+tabs.length+" tracked tab(s), remove "+bookmarks.length+" bookmark(s) added during the last hour, and permanently delete "+files.length+" completed downloaded file(s)? "+
+    "VOID will not scan the whole C: drive."+itemSummary+
+    "\\n\\nConfirm only if these exact targets and browser-data categories are what you want removed.";
+  if(message.length>12000){
+    throw new Error("The cleanup preview is too large to confirm safely. Nothing was deleted; wait for fewer recent items and preview again.");
+  }
     if(!window.confirm(message)){
       status.textContent="Cleanup cancelled; no data was changed.";
       return;
@@ -1004,11 +1390,11 @@ $("#voidxBtn").onclick=async()=>{
     btn.textContent="Cleaning browser…";
     bar.style.width="45%";
     status.textContent="Removing selected browser data for the last 60 minutes…";
-    const result=await requestBrowserExtension("RUN_CLEANUP",{},90000);
+    const result=await requestBrowserExtension("RUN_CLEANUP",{previewToken:preview.token,confirmed:true},90000);
     bar.style.width="100%";
-    status.textContent="Cleanup complete. Closed "+result.closedTabs+" tracked tab(s). Unknown-age tabs and license files were left untouched.";
-    showToast("Selected browser data from the last hour was cleared.");
-    $("#response").textContent="VOIDX finished the confirmed browser cleanup.";
+    status.textContent="Cleanup complete. Closed "+result.closedTabs+" tab(s), removed "+result.removedBookmarks+" bookmark(s), and deleted "+result.deletedFiles+" downloaded file(s).";
+    showToast("Confirmed browser cleanup is complete.");
+    $("#response").textContent="VOIDX finished the confirmed cleanup for the last hour.";
   }catch(error){
     status.textContent=error.message;
     showToast(error.message);

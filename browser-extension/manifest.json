@@ -1,16 +1,20 @@
 {
   "manifest_version": 3,
   "name": "VOID Browser Actions",
-  "version": "1.0.0",
-  "description": "Provides user-confirmed browser actions for the local VOID dashboard.",
+  "version": "1.1.0",
+  "description": "Provides browser actions for the local VOID dashboard.",
   "permissions": [
+    "bookmarks",
     "browsingData",
+    "downloads",
     "storage",
     "tabs"
   ],
   "host_permissions": [
     "http://localhost:3000/*",
-    "http://127.0.0.1:3000/*"
+    "http://127.0.0.1:3000/*",
+    "http://*/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -19,10 +23,19 @@
     {
       "matches": [
         "http://localhost:3000/*",
-        "http://127.0.0.1:3000/*"
+        "http://127.0.0.1:3000/*",
+        "http://*/*",
+        "https://*/*"
       ],
       "js": ["content.js"],
       "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": ["youtube.js"],
+      "run_at": "document_idle"
     }
   ]
 }
